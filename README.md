@@ -135,7 +135,15 @@ re-inserted what was already there, so nothing changed; only the API's answer wa
 | armor mod | `InsertSocketPlugFree` | accepted, `1679 SocketAlreadyHasPlug` on the no-op |
 | weapon socket (perk or mod) | `InsertSocketPlugFree` | `1663 DestinyItemActionForbidden`, "only in-game" |
 | subclass ability, aspect, fragment | `InsertSocketPlugFree` | `1663`, "only in-game" |
-| any paid plug | `InsertSocketPlug` | `403 AccessNotPermittedByApplicationScope`: needs `AdvancedWriteActions` (2048) and a confirmation in the Destiny app |
+| any paid plug | `InsertSocketPlug` | `403 AccessNotPermittedByApplicationScope`, `RequiredScope: AdvancedWriteActions` |
+
+The app portal offers exactly five scopes, and this app has all five ticked: read inventory and
+vault, read vendors (Destiny 1, obsolete), move and equip items, administer groups, read user data.
+There is no `AdvancedWriteActions` checkbox to tick, and Bungie marks `InsertSocketPlug` as
+*Preview - Not Ready for Release* and said in the 2018 changelog that the advanced-write flow is
+"not yet available to 3rd parties". Re-authorizing is only needed when one of those five boxes
+changes, because a token refresh keeps the scope of the token being refreshed; a fresh login here
+returned the same five scopes.
 
 So the token can equip gear and the subclass, and change armor mods. Weapon perks and subclass picks
 cannot be changed by a third-party app at all; Bungie allows those only in game.
