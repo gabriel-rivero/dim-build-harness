@@ -61,6 +61,21 @@ Throwaway shortcut: DIM's own login lives in browser `localStorage` under the ke
 access token into `token.json` as `{access_token, refresh_token, expires_in, inception,
 membership_id}` to skip steps 1-3. Access tokens last about an hour.
 
+## Reading the account
+
+Two Bungie API behaviours decide how this works:
+
+- **Vault items all report the same `bucketHash`.** Component 102 returns every vaulted item with
+  `bucketHash: 138197802` ("General"), not the slot it goes in. On a real account that hid 477 of
+  865 items, including most of the arsenal. `normalizeInventory` therefore takes the slot from the
+  item definition (`inventory.bucketTypeHash`) and treats the profile value as the container.
+- **Class is only reliable on the definition.** Vaulted armor has `classType: 3` in the profile, so
+  the manifest value is used and Titan/Hunter armor is filtered out of a Warlock build.
+
+`inventory.json` is a flat list: `{hash, name, type, tier, bucket, element, classType, location,
+isEquipped}`. Component 304 (stats) and 305 (sockets) are not requested yet, so armor stat tiers and
+weapon perks are absent.
+
 ## Model call
 
 - With `OPENROUTER_API_KEY` set, it posts to OpenRouter. Default model
@@ -69,6 +84,29 @@ membership_id}` to skip steps 1-3. Access tokens last about an hour.
 - Without the key, it uses local Ollama (`DIM_OLLAMA_MODEL`, default
   `baytout3/qwen3.5-uncensored:9b`).
 - `--print-prompt` prints the exact messages without calling a model.
+
+The model is given plain text, not JSON, and it never sees hashes. It replies with lines like
+`Energy Weapons: Wavesplitter -> Borealis (void, and the build runs void)`. Two deterministic passes
+then decide what survives:
+
+- `resolveAnswer` maps each line back to a real owned item **in that slot**, so an invented item or a
+  cross-slot swap is reported as unresolved instead of applied.
+- `filterLegal` applies the changes in order and blocks any that would leave more than one exotic
+  weapon or one exotic armor piece, naming the clash. A 4B local model fails that count every time,
+  even when the limit is stated in the prompt, so it is enforced in code and the blocked lines are
+  printed rather than silently dropped.
+- Anything still not owned after the legal swaps is listed separately, so an item the model could not
+  replace is never presented as solved.
+
+That is the design: the model proposes, the app rules on what is real and legal.
+
+## Tests
+
+`npm test` runs `node --test test/`, no dependencies. The cases cover input parsing and the two
+answer rules: a name only resolves inside its own slot, and the one-exotic limit is enforced in
+order (replace the exotic first, then another exotic is legal). They are fixtures, so they never
+call Bungie, DIM or a model. That check is the reason the output can be trusted at all
+with a small model.
 
 ## Don't make the model do the optimizer's job
 
@@ -80,47 +118,67 @@ The combinatorial work is already deterministic in DIM, and it is better than an
   `NeedsArmorUpgrades`, `BetterStatsAvailable`, `DoesNotSatisfyStatConstraints`, empty fragment slots.
 
 A free model is bad at stat math and does not know the live meta. It is fine at ranking a short,
-pre-filtered list and writing the "why". `src/prompt.mjs` sends exactly that: the build, up to 10
-owned alternatives per bucket, and your goal, with a rule not to invent anything.
+pre-filtered list and writing the "why". `src/prompt.mjs` sends exactly that: the build, up to 5
+owned alternatives per combat slot (at most 2 exotics each), and your goal.
+
+Only slots that change what the build can do are sent: 3 weapon slots, 5 armor slots and the
+subclass. Ghost, ship, vehicle, emblem and artifact are dropped, and the bucket names come from
+`DestinyInventoryBucketDefinition`, so nothing is hardcoded.
 
 ## Files
 
 | file | role |
 | --- | --- |
 | `src/loadout.mjs` | parse dim.gg / `?loadout=` URLs, fetch the share, build the deep link |
-| `src/manifest.mjs` | keyless manifest fetch, cache, one-pass hash resolver |
+| `src/manifest.mjs` | keyless manifest fetch, cache, one-pass hash resolver, bucket names |
 | `src/describe.mjs` | loadout + defs -> readable build (items, perks, mods) |
 | `src/bungie.mjs` | OAuth token exchange/refresh, linked profiles, profile read, inventory normalization |
 | `src/login.mjs` | one-time OAuth code -> `token.json` |
 | `src/env.mjs` | load `.env` without a dependency |
 | `src/pull-inventory.mjs` | `token.json` -> `inventory.json` |
-| `src/prompt.mjs` | choose owned candidates per bucket, build the chat messages |
+| `src/prompt.mjs` | pick owned candidates per slot, render the prompt, resolve the answer |
 | `src/llm.mjs` | OpenRouter or Ollama chat call |
 | `src/cli.mjs` | `describe` and `advise` commands |
+| `test/` | `node --test` cases for input parsing and the two answer rules |
 
 ## What the model actually produced
 
-Smoke test on the link above with local Gemma 4 e4b against a fake 14-item inventory: usable output
-in ~5 minutes, correct format, and it did read the goal. It also crossed slots — proposed Contraverse
-Hold for the helmet, Osmiomancy for legs, Sunshot for the machine gun. The system prompt now names the
-slot rule and candidates are grouped by slot, but the real fix is to validate the answer against
-bucket and hash before applying anything. That is why the model here recommends and does not apply.
+Runs on the real account (865 items, Steam, Warlock 2), all against the same 2 KB prompt:
+
+- **Gemma 4 e4b against the first JSON prompt** restated the inventory as a markdown table and hit
+  the token limit. A 4B model with a 16 KB JSON blob does the summarising task instead of the
+  advising one. Plain text, 5 candidates per slot and "no tables" fixed the shape completely.
+- **Gemma 4 e4b against the text prompt** answers in the right format in about 2 seconds, picks
+  real owned items, and honours "not owned must be replaced". It cannot count exotics: asked for one
+  exotic weapon and one exotic armor piece, it proposed seven exotics and justified it. `filterLegal`
+  keeps the first legal pick per exotic slot and blocks the rest.
+- **Quality ceiling.** Its picks are "best exotic" per slot, not a coherent void grenade build:
+  it took Claws of Ahamkara over Contraverse Hold, which is the void grenade exotic, and it ignores
+  element entirely. That is a model problem, not a plumbing problem. The plumbing is testable
+  without a good model, which was the point.
 
 ## Limits
 
 - A shared loadout stores instance ids and hashes, not rolls: most weapons have no
   `socketOverrides`, and armor stats are absent. Perk-roll advice needs the profile, not the share.
 - Crafted items are matched by `craftedDate`, so a reshaped item can show as missing.
-- The manifest table is a ~40 MB download the first time.
+- The manifest item table is a ~40 MB download the first time; the bucket table is small.
 - Free OpenRouter models are rate-limited and often busy; local 6-9B models on this machine take
-  roughly a minute just to load.
+  roughly a minute just to load, and a 4B model is not good at this task.
+- Only 5 candidates per slot are shown, alphabetically within tier. That is a filter, not a ranking:
+  a good legendary whose name sorts late never reaches the model.
 
 ## Next steps worth doing
 
-- Validate the model's swaps against bucket and hash, reject cross-slot suggestions, then emit a
-  modified loadout JSON plus the deep link so applying it is one click in DIM.
+- Run the same prompt against a hosted model. Everything downstream already validates the answer, so
+  a stronger model is a drop-in: set `OPENROUTER_API_KEY` and `DIM_MODEL`. The 4B local model is the
+  weakest link by far.
+- Rank the candidate list instead of sorting it alphabetically, e.g. by element match with the
+  subclass and by whether the item is already on a character rather than in the vault.
 - Request components 304 (item stats) and 305 (sockets) in `getProfile` so owned weapons carry
   perks and armor carries stat tiers; then `statConstraints` in the prompt mean something.
+- Emit the resolved swaps as modified loadout JSON plus the deep link, so applying them is one click
+  in DIM. `resolveAnswer` already returns the hashes.
 - Or drop the LLM entirely for the "what's wrong" pass and surface `loadout-analyzer` findings.
 
 ## License

@@ -1,62 +1,202 @@
-// Build the model prompt: the current build plus a trimmed menu of owned alternatives.
-// Exports: selectCandidates, buildPrompt.
+// Build the model prompt (a short menu of owned items per slot) and resolve its answer back to
+// item names the app can trust. The model never handles hashes: it names items, this module maps
+// names to hashes within the slot, so an invented item is caught instead of applied.
+// Exports: selectCandidates, buildPrompt, resolveAnswer, filterLegal.
 
-const CANDIDATES_PER_BUCKET = 10;
-const CLASS_NAMES = ["Titan", "Hunter", "Warlock", "Unknown"];
+import { bucketNames } from "./manifest.mjs";
 
-/** Owned items to offer as alternatives, grouped by bucket and trimmed per slot. */
-export function selectCandidates(inventory, build) {
+const CANDIDATES_PER_SLOT = 5;
+const EXOTICS_PER_SLOT = 2;
+
+// Slots where a swap changes what the build can do. Ghost, ship, vehicle, emblem and artifact are
+// left out: they either do nothing for combat or are cosmetic.
+const RELEVANT_BUCKETS = new Set([
+  1498876634, // Kinetic Weapons
+  2465295065, // Energy Weapons
+  953998645, // Power Weapons
+  3448274439, // Helmet
+  3551918588, // Gauntlets
+  14239492, // Chest Armor
+  20886954, // Leg Armor
+  1585787867, // Class Armor
+  3284755031, // Subclass
+]);
+
+const SYSTEM = `You review Destiny 2 builds. You get the current build and the items the player owns,
+grouped by slot. Reply with change lines only, at most 5:
+SLOT: current item -> replacement (short reason)
+Rules:
+- The replacement must be in that slot's owned list, copied exactly as written. Never invent an item.
+- The final build, including every item you do not change, may hold one exotic weapon and one exotic
+  armor piece. Count them before you answer and drop the weakest exotic.
+- A build item marked "not owned" must be replaced.
+Do not restate the inventory, add headings or use tables. If nothing needs changing, reply exactly:
+no changes.`;
+
+/** Owned items per build slot, deduplicated by name, trimmed to a few per slot. */
+export async function selectCandidates(inventory, build) {
+  const buildBuckets = new Set(build.items.map((i) => i.bucket).filter((b) => RELEVANT_BUCKETS.has(b)));
   const used = new Set(build.items.map((i) => i.hash));
-  const slotOf = new Map(build.items.map((i) => [i.bucket, i.type]));
   const byBucket = new Map();
+
   for (const item of inventory.items ?? []) {
-    if (!item.hash || used.has(item.hash)) continue;
-    if (item.classType !== undefined && item.classType !== 3 && item.classType !== build.classType) {
-      continue;
-    }
+    if (!buildBuckets.has(item.bucket) || used.has(item.hash)) continue;
+    if (item.classType !== 3 && item.classType !== build.classType) continue;
     const list = byBucket.get(item.bucket) ?? [];
+    if (list.some((x) => x.name === item.name)) continue; // one line per item name
     list.push(item);
     byBucket.set(item.bucket, list);
   }
-  const out = [];
-  for (const [bucket, list] of byBucket) {
-    const sorted = list.sort((a, b) => (b.tierRank ?? 0) - (a.tierRank ?? 0));
-    const slot = slotOf.get(bucket) || sorted[0]?.type || `bucket ${bucket}`;
-    out.push({ slot, bucket, items: sorted.slice(0, CANDIDATES_PER_BUCKET) });
-  }
-  return out;
+
+  const names = await bucketNames([...buildBuckets]);
+  const slotOf = new Map(build.items.map((i) => [i.bucket, names.get(i.bucket)]));
+
+  return [...byBucket].map(([bucket, list]) => {
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    const exotics = list.filter((i) => i.isExotic).sort(byName).slice(0, EXOTICS_PER_SLOT);
+    const legendaries = list.filter((i) => !i.isExotic).sort(byName);
+    return {
+      slot: slotOf.get(bucket) ?? names.get(bucket) ?? `bucket ${bucket}`,
+      bucket,
+      items: [...exotics, ...legendaries]
+        .slice(0, CANDIDATES_PER_SLOT)
+        .map((i) => ({ name: i.name, hash: i.hash, tier: i.tier, type: i.type, element: i.element, isExotic: Boolean(i.isExotic) })),
+    };
+  });
 }
 
-const SYSTEM = `You suggest Destiny 2 build changes. You get a current build and a list of items the
-player owns, grouped by slot. Only suggest swaps using owned items, and only within the same slot:
-never put a weapon in an armor slot or a gauntlet in a helmet slot. Use item hashes exactly as given.
-Do not invent items, perks, stats or game knowledge you were not given. If the owned list is too thin
-to judge, say so. Answer as: one short paragraph of what to change, then a bullet list where each
-bullet is "slot: current -> owned alternative (reason)".`;
+/** Readable build + owned menu, in plain text. Small models follow text far better than JSON. */
+function render({ build, candidates, goal, owned }) {
+  const lines = [`Goal: ${goal}`, "", `Current build (${build.class}): ${build.name}`];
 
-/** Chat messages for a model: system rules, the build, the owned shortlist, the goal. */
-export function buildPrompt({ build, inventory, goal }) {
-  const candidates = selectCandidates(inventory, build);
-  const payload = {
-    goal,
-    build: {
-      name: build.name,
-      class: CLASS_NAMES[build.classType] ?? "Unknown",
-      items: build.items.map((i) => ({
-        slot: i.type,
-        bucket: i.bucket,
-        name: i.name,
-        hash: i.hash,
-        tier: i.tier,
-        perks: i.perks.map((p) => p.name),
-      })),
-      mods: build.mods.map((m) => m.name),
-      statConstraints: build.statConstraints,
-    },
-    ownedByBucket: candidates,
-  };
-  return [
-    { role: "system", content: SYSTEM },
-    { role: "user", content: JSON.stringify(payload, null, 2) },
-  ];
+  for (const item of build.items) {
+    if (!RELEVANT_BUCKETS.has(item.bucket)) continue;
+    const state = owned.has(item.hash) ? "owned" : "not owned";
+    lines.push(`- ${item.slotName ?? item.type}: ${item.name} (${item.tier}, ${state})`);
+  }
+
+  lines.push("", "Owned alternatives, best per slot:");
+  for (const slot of candidates) {
+    if (!slot.items.length) continue;
+    const list = slot.items.map((i) => `${i.name} (${i.tier}${i.element !== "none" ? `, ${i.element}` : ""})`);
+    lines.push(`- ${slot.slot}: ${list.join(", ")}`);
+  }
+
+  lines.push(
+    "",
+    "Limits for the final build: 1 exotic weapon, 1 exotic armor piece. Every other slot must use a",
+    "Legendary or Common item from that slot's list.",
+    "Reply with change lines only.",
+  );
+  return lines.join("\n");
+}
+
+/** Chat messages for a model, plus the candidate list the answer is resolved against. */
+export async function buildPrompt({ build, inventory, goal }) {
+  // Build items carry no slot name, so ask the bucket table once for rendering.
+  const buckets = await bucketNames(build.items.map((i) => i.bucket));
+  const named = { ...build, items: build.items.map((i) => ({ ...i, slotName: buckets.get(i.bucket) })) };
+  const owned = new Set((inventory.items ?? []).map((i) => i.hash));
+  const candidates = await selectCandidates(inventory, named);
+  const text = render({ build: named, candidates, goal, owned });
+
+  return { messages: [{ role: "system", content: SYSTEM }, { role: "user", content: text }], candidates };
+}
+
+const CHANGE_LINE = /^\s*[-*]?\s*(?<slot>[^:]+):\s*(?<current>.+?)\s*(?:->|→|=>)\s*(?<replacement>.+?)\s*(?:[—–]\s*(?<reason>.+))?$/;
+
+/** Map each change line back to a real owned item in that slot. Invented names are returned. */
+export function resolveAnswer(answer, candidates) {
+  if (/^\s*no changes\s*$/i.test(answer)) return { changes: [], unresolved: [], unparsed: [] };
+
+  const bySlot = new Map(candidates.map((s) => [s.slot.toLowerCase(), s]));
+  const changes = [];
+  const unresolved = [];
+  const unparsed = [];
+
+  for (const line of answer.split(/\r?\n/)) {
+    if (!line.trim() || /^#/.test(line) || /^reply with/i.test(line)) continue;
+    const match = CHANGE_LINE.exec(line);
+    if (!match) {
+      unparsed.push(line.trim());
+      continue;
+    }
+    const { slot, current, replacement, reason } = match.groups;
+    const slotKey = slot.trim().toLowerCase();
+    const bucket = bySlot.get(slotKey);
+    if (!bucket) {
+      unparsed.push(line.trim());
+      continue;
+    }
+    const clean = replacement
+      .replace(/\s*\([^)]*\)\s*$/, "") // trailing "(reason)" some models use
+      .replace(/[*_`]/g, "")
+      .trim()
+      .toLowerCase();
+    const item = bucket.items.find((i) => i.name.toLowerCase() === clean);
+    if (!item) {
+      unresolved.push({ slot: bucket.slot, replacement: replacement.trim() });
+      continue;
+    }
+    changes.push({
+      slot: bucket.slot,
+      bucket: bucket.bucket,
+      current: current.trim(),
+      name: item.name,
+      hash: item.hash,
+      isExotic: Boolean(item.isExotic),
+      reason: reason?.trim() ?? "",
+    });
+  }
+
+  return { changes, unresolved, unparsed };
+}
+
+const WEAPON_BUCKETS = new Set([1498876634, 2465295065, 953998645]);
+const ARMOR_BUCKETS = new Set([3448274439, 3551918588, 14239492, 20886954, 1585787867]);
+
+/**
+ * Apply the changes in the model's order, blocking any that would break Destiny's one-exotic rule,
+ * then report the combat slots whose final item the player still does not own.
+ * The model does not reliably count; the rule is enforced here instead of asked for.
+ */
+export function filterLegal(changes, build, owned) {
+  const final = new Map();
+  for (const item of build.items) {
+    final.set(item.bucket, { name: item.name, isExotic: item.tier === "Exotic", hash: item.hash });
+  }
+
+  const exoticsIn = (buckets) =>
+    [...final].filter(([bucket, item]) => buckets.has(bucket) && item.isExotic).map(([, item]) => item.name);
+
+  const accepted = [];
+  const blocked = [];
+  for (const change of changes) {
+    const previous = final.get(change.bucket);
+    final.set(change.bucket, { name: change.name, isExotic: change.isExotic, hash: change.hash });
+
+    const weapons = exoticsIn(WEAPON_BUCKETS);
+    const armor = exoticsIn(ARMOR_BUCKETS);
+    const reason =
+      weapons.length > 1
+        ? `would be ${weapons.length} exotic weapons (${weapons.join(", ")})`
+        : armor.length > 1
+          ? `would be ${armor.length} exotic armor pieces (${armor.join(", ")})`
+          : null;
+
+    if (reason) {
+      final.set(change.bucket, previous);
+      blocked.push({ ...change, reason });
+    } else {
+      accepted.push(change);
+    }
+  }
+
+  const missing = owned
+    ? [...final]
+        .filter(([bucket, item]) => RELEVANT_BUCKETS.has(bucket) && !owned.has(item.hash))
+        .map(([, item]) => item.name)
+    : [];
+
+  return { accepted, blocked, missing };
 }

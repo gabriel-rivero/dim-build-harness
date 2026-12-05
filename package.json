@@ -5,7 +5,11 @@
   "version": "0.1.0",
   "description": "Decode dim.gg loadouts, resolve item names from the Bungie manifest, and feed a compact build to a local or OpenRouter model for suggestions.",
   "scripts": {
+    "test": "node --test test/",
     "describe": "node src/cli.mjs describe",
     "advise": "node src/cli.mjs advise"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

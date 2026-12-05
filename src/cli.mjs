@@ -4,7 +4,7 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { parseShareInput, fetchSharedLoadout, loadoutDeepLink, summarizeLoadout } from "./loadout.mjs";
 import { describeLoadout, renderBuild } from "./describe.mjs";
-import { buildPrompt } from "./prompt.mjs";
+import { buildPrompt, resolveAnswer, filterLegal } from "./prompt.mjs";
 import { askModel } from "./llm.mjs";
 import { loadEnv } from "./env.mjs";
 
@@ -40,9 +40,11 @@ async function main() {
   }
 
   const inventoryPath = arg("inventory", "inventory.json");
-  const inventory = JSON.parse(await readFile(inventoryPath, "utf8"));
+  const inventory = await readFile(inventoryPath, "utf8").then(JSON.parse).catch(() => {
+    throw new Error(`No ${inventoryPath}. Run "node src/pull-inventory.mjs" first, or pass --inventory <file>.`);
+  });
   const goal = arg("goal", "Suggest the highest-impact changes to this build.");
-  const messages = buildPrompt({ build, inventory, goal });
+  const { messages, candidates } = await buildPrompt({ build, inventory, goal });
 
   if (process.argv.includes("--print-prompt")) {
     console.log(JSON.stringify(messages, null, 2));
@@ -51,6 +53,27 @@ async function main() {
 
   const answer = await askModel(messages);
   console.log(answer);
+
+  const { changes, unresolved, unparsed } = resolveAnswer(answer, candidates);
+  const owned = new Set((inventory.items ?? []).map((i) => i.hash));
+  const { accepted, blocked, missing } = filterLegal(changes, build, owned);
+
+  if (accepted.length) {
+    console.log("\nlegal swaps (same slot, item owned, exotic rule holds):");
+    for (const c of accepted) console.log(`- ${c.slot}: ${c.current} -> ${c.name} [${c.hash}]`);
+  } else if (!unresolved.length) {
+    console.log(`\nno usable change lines in the answer (${unparsed.length} lines ignored)`);
+  }
+  if (blocked.length) {
+    console.log("\nblocked by the exotic rule:");
+    for (const c of blocked) console.log(`- ${c.slot}: ${c.current} -> ${c.name} (${c.reason})`);
+  }
+  if (unresolved.length) {
+    console.log(`\nnot in your owned list, ignored: ${unresolved.map((u) => `${u.slot}: ${u.replacement}`).join("; ")}`);
+  }
+  if (missing.length) {
+    console.log(`\nstill not owned after these swaps, farm or substitute: ${missing.join(", ")}`);
+  }
 }
 
 main().catch((err) => {

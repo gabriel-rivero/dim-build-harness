@@ -97,7 +97,9 @@ export async function normalizeInventory(profile, { membershipId, membershipType
       rows.push({
         hash: item.itemHash,
         instanceId: item.itemInstanceId,
-        bucket: item.bucketHash,
+        // Vault items report their container (General) here, not the item's slot, so the
+        // real slot comes from the definition after the manifest pass.
+        containerBucket: item.bucketHash,
         location: where,
         classType,
       });
@@ -115,11 +117,15 @@ export async function normalizeInventory(profile, { membershipId, membershipType
     const def = defs.get(row.hash) ?? {};
     return {
       ...row,
+      bucket: def.bucket || row.containerBucket,
       name: def.name ?? "",
       type: def.type ?? "",
       tier: def.tier ?? "",
       tierRank: def.tierType ?? 0,
+      element: def.element ?? "none",
+      classType: def.classType ?? row.classType,
       isExotic: Boolean(def.isExotic),
+      isEquipped: row.location.endsWith(":equipped"),
     };
   });
 
