@@ -78,23 +78,45 @@ weapon perks are absent.
 
 ## Model call
 
-- With `OPENROUTER_API_KEY` set, it posts to OpenRouter. Default model
-  `google/gemma-4-31b-it:free`; override with `DIM_MODEL`. Free slugs change, so list them with
-  `curl https://openrouter.ai/api/v1/models` and filter `:free`.
-- Without the key, it uses local Ollama (`DIM_OLLAMA_MODEL`, default
-  `baytout3/qwen3.5-uncensored:9b`).
-- `--print-prompt` prints the exact messages without calling a model.
+Four backends, checked in this order:
+
+1. `DIM_BASE_URL` — any OpenAI-compatible server, with `DIM_MODEL` and optional `DIM_API_KEY`.
+   Example: a local router such as the NOAPI browser bridge on `http://127.0.0.1:8787/v1`.
+2. `DIM_OPENCODE_MODEL` — a model the [OpenCode](https://opencode.ai) app is already signed in for,
+   as `provider/model`. No second key. The harness calls OpenCode's own stateless generate route
+   through `opencode api`, so the prompt gets one model reply and no agent tools.
+3. `OPENROUTER_API_KEY` — OpenRouter directly, default `google/gemma-4-31b-it:free`, override with
+   `DIM_MODEL`. Free slugs change, so filter `https://openrouter.ai/api/v1/models` for `:free`.
+4. Nothing set — local Ollama (`DIM_OLLAMA_MODEL`, default `baytout3/qwen3.5-uncensored:9b`).
+
+```
+node src/cli.mjs advise <link> --goal "..." --opencode-model opencode-go/iceman-contributor-free
+node src/cli.mjs advise <link> --goal "..." --base-url http://127.0.0.1:8787/v1 --model claude
+node src/cli.mjs advise <link> --goal "..." --model google/gemma-4-31b-it:free   # needs OPENROUTER_API_KEY
+```
+
+`--print-prompt` prints the exact messages without calling a model.
+
+Free models seen working through an existing OpenCode install, no OpenRouter key:
+
+| ref | result |
+| --- | --- |
+| `opencode-go/iceman-contributor-free` | best of the free set: Contraverse Hold for the void grenade, legendary add-clear weapons, all 7 unowned slots replaced, exotic limit held |
+| `console-openrouter/nvidia/nemotron-3.5-lightning:free` | usable, 4 legal swaps, but dropped the void grenade exotic for a legendary |
+| `console-openrouter/google/gemma-4-31b-it:free` | returned 429 from the provider on the first try |
+| `opencode/*-free` (`deepseek-v4.1-flash-free`, `big-pickle`) | `Model not found` for the first, `429 Free usage limit reached` with a ~17 hour retry for the second |
 
 The model is given plain text, not JSON, and it never sees hashes. It replies with lines like
-`Energy Weapons: Wavesplitter -> Borealis (void, and the build runs void)`. Two deterministic passes
-then decide what survives:
+`Energy Weapons: Wavesplitter -> Borealis (void, and the build runs void)`. Three deterministic
+passes then decide what survives:
 
 - `resolveAnswer` maps each line back to a real owned item **in that slot**, so an invented item or a
-  cross-slot swap is reported as unresolved instead of applied.
+  cross-slot swap is reported as unresolved instead of applied. It splits several swaps packed on
+  one line, outside parentheses, because small models do that.
 - `filterLegal` applies the changes in order and blocks any that would leave more than one exotic
-  weapon or one exotic armor piece, naming the clash. A 4B local model fails that count every time,
-  even when the limit is stated in the prompt, so it is enforced in code and the blocked lines are
-  printed rather than silently dropped.
+  weapon or one exotic armor piece, naming the clash. A small model fails that count even when the
+  limit is stated in the prompt, so it is enforced in code and the blocked lines are printed rather
+  than silently dropped.
 - Anything still not owned after the legal swaps is listed separately, so an item the model could not
   replace is never presented as solved.
 
@@ -137,7 +159,7 @@ subclass. Ghost, ship, vehicle, emblem and artifact are dropped, and the bucket 
 | `src/env.mjs` | load `.env` without a dependency |
 | `src/pull-inventory.mjs` | `token.json` -> `inventory.json` |
 | `src/prompt.mjs` | pick owned candidates per slot, render the prompt, resolve the answer |
-| `src/llm.mjs` | OpenRouter or Ollama chat call |
+| `src/llm.mjs` | model call: OpenAI-compatible endpoint, OpenCode, OpenRouter or Ollama |
 | `src/cli.mjs` | `describe` and `advise` commands |
 | `test/` | `node --test` cases for input parsing and the two answer rules |
 
@@ -152,10 +174,12 @@ Runs on the real account (865 items, Steam, Warlock 2), all against the same 2 K
   real owned items, and honours "not owned must be replaced". It cannot count exotics: asked for one
   exotic weapon and one exotic armor piece, it proposed seven exotics and justified it. `filterLegal`
   keeps the first legal pick per exotic slot and blocks the rest.
-- **Quality ceiling.** Its picks are "best exotic" per slot, not a coherent void grenade build:
-  it took Claws of Ahamkara over Contraverse Hold, which is the void grenade exotic, and it ignores
-  element entirely. That is a model problem, not a plumbing problem. The plumbing is testable
-  without a good model, which was the point.
+- **`opencode-go/iceman-contributor-free`** is the first model that read the goal: Contraverse Hold
+  for the void grenade exotic, legendary add-clear weapons, a legendary replacement for every unowned
+  armor slot, and it left Wavesplitter as the one exotic weapon. 7 of 7 swaps resolved, 0 blocked.
+  It also packed two swaps per line, which is why `resolveAnswer` splits on semicolons now.
+- **Quality ceiling for a 4B.** Its picks are "best exotic" per slot, not a coherent void grenade
+  build: it takes Claws of Ahamkara over Contraverse Hold and ignores element entirely.
 
 ## Limits
 
@@ -163,18 +187,17 @@ Runs on the real account (865 items, Steam, Warlock 2), all against the same 2 K
   `socketOverrides`, and armor stats are absent. Perk-roll advice needs the profile, not the share.
 - Crafted items are matched by `craftedDate`, so a reshaped item can show as missing.
 - The manifest item table is a ~40 MB download the first time; the bucket table is small.
-- Free OpenRouter models are rate-limited and often busy; local 6-9B models on this machine take
-  roughly a minute just to load, and a 4B model is not good at this task.
+- Free hosted capacity is the real limit, not the code. OpenCode's own free models answer with
+  `429 Free usage limit reached` and a retry window measured in hours, OpenRouter free slugs return
+  `429` when the provider is busy, and a local 4B model is not good at this task.
 - Only 5 candidates per slot are shown, alphabetically within tier. That is a filter, not a ranking:
   a good legendary whose name sorts late never reaches the model.
 
 ## Next steps worth doing
 
-- Run the same prompt against a hosted model. Everything downstream already validates the answer, so
-  a stronger model is a drop-in: set `OPENROUTER_API_KEY` and `DIM_MODEL`. The 4B local model is the
-  weakest link by far.
 - Rank the candidate list instead of sorting it alphabetically, e.g. by element match with the
-  subclass and by whether the item is already on a character rather than in the vault.
+  subclass and by whether the item is already on a character rather than in the vault. That is now
+  the weakest link, since `iceman` already reasons about the goal.
 - Request components 304 (item stats) and 305 (sockets) in `getProfile` so owned weapons carry
   perks and armor carries stat tiers; then `statConstraints` in the prompt mean something.
 - Emit the resolved swaps as modified loadout JSON plus the deep link, so applying them is one click

@@ -1,11 +1,13 @@
 // Minimal CLI: decode a dim.gg build, print it, and optionally ask a model for changes.
-// Usage: node src/cli.mjs describe <url> | advise <url> [--inventory <file>] [--goal "<text>"]
+// Usage: node src/cli.mjs describe <url>
+//        node src/cli.mjs advise <url> [--inventory <file>] [--goal "<text>"] [--model <id>]
+//                                     [--base-url <openai-compatible url>] [--opencode-model <provider/id>]
 
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { parseShareInput, fetchSharedLoadout, loadoutDeepLink, summarizeLoadout } from "./loadout.mjs";
 import { describeLoadout, renderBuild } from "./describe.mjs";
 import { buildPrompt, resolveAnswer, filterLegal } from "./prompt.mjs";
-import { askModel } from "./llm.mjs";
+import { askModel, chosenModel } from "./llm.mjs";
 import { loadEnv } from "./env.mjs";
 
 loadEnv();
@@ -44,6 +46,12 @@ async function main() {
     throw new Error(`No ${inventoryPath}. Run "node src/pull-inventory.mjs" first, or pass --inventory <file>.`);
   });
   const goal = arg("goal", "Suggest the highest-impact changes to this build.");
+  const model = arg("model");
+  const baseUrl = arg("base-url");
+  const opencodeModel = arg("opencode-model");
+  if (model) process.env.DIM_MODEL = model;
+  if (baseUrl) process.env.DIM_BASE_URL = baseUrl;
+  if (opencodeModel) process.env.DIM_OPENCODE_MODEL = opencodeModel;
   const { messages, candidates } = await buildPrompt({ build, inventory, goal });
 
   if (process.argv.includes("--print-prompt")) {
@@ -51,6 +59,7 @@ async function main() {
     return;
   }
 
+  console.error(`model: ${chosenModel().label}`);
   const answer = await askModel(messages);
   console.log(answer);
 

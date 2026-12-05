@@ -105,6 +105,23 @@ export async function buildPrompt({ build, inventory, goal }) {
 
 const CHANGE_LINE = /^\s*[-*]?\s*(?<slot>[^:]+):\s*(?<current>.+?)\s*(?:->|→|=>)\s*(?<replacement>.+?)\s*(?:[—–]\s*(?<reason>.+))?$/;
 
+/** Split a line on semicolons that are not inside parentheses, so "(a; b)" stays one reason. */
+function splitSwaps(line) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] === "(") depth += 1;
+    else if (line[i] === ")") depth = Math.max(0, depth - 1);
+    else if (line[i] === ";" && depth === 0) {
+      parts.push(line.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(line.slice(start));
+  return parts.map((part) => part.trim()).filter(Boolean);
+}
+
 /** Map each change line back to a real owned item in that slot. Invented names are returned. */
 export function resolveAnswer(answer, candidates) {
   if (/^\s*no changes\s*$/i.test(answer)) return { changes: [], unresolved: [], unparsed: [] };
@@ -116,37 +133,41 @@ export function resolveAnswer(answer, candidates) {
 
   for (const line of answer.split(/\r?\n/)) {
     if (!line.trim() || /^#/.test(line) || /^reply with/i.test(line)) continue;
-    const match = CHANGE_LINE.exec(line);
-    if (!match) {
-      unparsed.push(line.trim());
-      continue;
+
+    // Small models pack several swaps onto one line ("Helmet: a -> b; Chest: c -> d").
+    let handled = false;
+    for (const segment of splitSwaps(line)) {
+      const match = CHANGE_LINE.exec(segment.trim());
+      if (!match) continue;
+      handled = true;
+
+      const { slot, current, replacement, reason } = match.groups;
+      const bucket = bySlot.get(slot.trim().toLowerCase());
+      if (!bucket) {
+        unparsed.push(segment.trim());
+        continue;
+      }
+      let clean = replacement.replace(/[*_`]/g, "").trim();
+      // Drop trailing "(reason)" notes, including two of them: "(Exotic) (good for grenades)".
+      while (/\([^)]*\)$/.test(clean)) clean = clean.replace(/\s*\([^)]*\)$/, "").trim();
+      clean = clean.toLowerCase();
+      const item = bucket.items.find((i) => i.name.toLowerCase() === clean);
+      if (!item) {
+        unresolved.push({ slot: bucket.slot, replacement: replacement.trim() });
+        continue;
+      }
+      changes.push({
+        slot: bucket.slot,
+        bucket: bucket.bucket,
+        current: current.trim(),
+        name: item.name,
+        hash: item.hash,
+        isExotic: Boolean(item.isExotic),
+        reason: reason?.trim() ?? "",
+      });
     }
-    const { slot, current, replacement, reason } = match.groups;
-    const slotKey = slot.trim().toLowerCase();
-    const bucket = bySlot.get(slotKey);
-    if (!bucket) {
-      unparsed.push(line.trim());
-      continue;
-    }
-    const clean = replacement
-      .replace(/\s*\([^)]*\)\s*$/, "") // trailing "(reason)" some models use
-      .replace(/[*_`]/g, "")
-      .trim()
-      .toLowerCase();
-    const item = bucket.items.find((i) => i.name.toLowerCase() === clean);
-    if (!item) {
-      unresolved.push({ slot: bucket.slot, replacement: replacement.trim() });
-      continue;
-    }
-    changes.push({
-      slot: bucket.slot,
-      bucket: bucket.bucket,
-      current: current.trim(),
-      name: item.name,
-      hash: item.hash,
-      isExotic: Boolean(item.isExotic),
-      reason: reason?.trim() ?? "",
-    });
+
+    if (!handled) unparsed.push(line.trim());
   }
 
   return { changes, unresolved, unparsed };

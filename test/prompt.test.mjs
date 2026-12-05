@@ -82,6 +82,13 @@ test("Given a trailing (reason), When resolved, Then the name still matches", ()
   assert.equal(changes[0]?.hash, 100);
 });
 
+test("Given two trailing parentheticals, When resolved, Then both are dropped", () => {
+  const answer = "Kinetic Weapons: Lethal Abundance (Legendary, not owned) -> Ace of Spades (Exotic) (best exotic)";
+  const { changes, unresolved } = resolveAnswer(answer, candidates);
+  assert.equal(changes[0]?.name, "Ace of Spades");
+  assert.deepEqual(unresolved, []);
+});
+
 test("Given an invented item in a known slot, When resolved, Then it is unresolved and changes nothing", () => {
   const { changes, unresolved } = resolveAnswer("Power Weapons: Commemoration -> Gjallarhorn", candidates);
   assert.deepEqual(changes, []);
@@ -106,6 +113,31 @@ test("Given prose instead of change lines, When resolved, Then it is unparsed, n
   const { changes, unparsed } = resolveAnswer(answer, candidates);
   assert.deepEqual(changes, []);
   assert.equal(unparsed.length, 2);
+});
+
+test("Given several swaps packed onto one line, When resolved, Then each segment resolves", () => {
+  const answer = "Gauntlets: Nothing Manacles -> Claws of Ahamkara (best exotic); Class Armor: Exodus Down Bond -> Notorious Sentry Bond (legendary)";
+  const { changes, unparsed } = resolveAnswer(answer, candidates);
+  assert.deepEqual(
+    changes.map((c) => c.name),
+    ["Claws of Ahamkara", "Notorious Sentry Bond"],
+  );
+  assert.deepEqual(unparsed, []);
+});
+
+test("Given a packed line whose reason has a semicolon, When resolved, Then the name still resolves", () => {
+  const answer = "Kinetic Weapons: Lethal Abundance -> Bad News (owned; keeps the exotic slot free); Class Armor: Exodus Down Bond -> Notorious Sentry Bond";
+  const { changes, unresolved } = resolveAnswer(answer, candidates);
+  assert.deepEqual(
+    changes.map((c) => c.name),
+    ["Bad News", "Notorious Sentry Bond"],
+  );
+  assert.deepEqual(unresolved, []);
+});
+
+test("Given a line that is only prose, When resolved, Then it is unparsed", () => {
+  const { unparsed } = resolveAnswer("I would keep the subclass as it is.", candidates);
+  assert.equal(unparsed.length, 1);
 });
 
 test("Given 'no changes', When resolved, Then the result is empty", () => {
