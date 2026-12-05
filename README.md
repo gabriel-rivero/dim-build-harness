@@ -34,15 +34,27 @@ public inventory endpoint, and a dim.gg link does not expose the sharer's member
 
 So `advise` needs your own Bungie app:
 
-1. Create a confidential OAuth app at <https://www.bungie.net/en/Application>.
-   Copy the client id, client secret, and API key.
-2. Set `BUNGIE_CLIENT_ID`, `BUNGIE_CLIENT_SECRET`, `BUNGIE_API_KEY` in the environment.
-3. `node src/login.mjs` starts a callback on `http://127.0.0.1:8721/callback` and writes
-   `token.json`. If Bungie rejects that redirect, register any URL you control instead, then run
-   `node src/login.mjs --code <code>` with the `code` from the redirect.
+1. Create an app at <https://www.bungie.net/en/Application> with these values:
+   - **Application Name** `dim-build-harness`, **Application Status** Private
+   - **Website** `https://github.com/gabriel-rivero/dim-build-harness` (Bungie rejects
+     `localhost` here; any public https URL works)
+   - **OAuth Client Type** Confidential, **Origin Header** blank
+   - **Redirect URL** `https://localhost:8721/callback`. Bungie only accepts HTTPS redirects, so
+     the browser will fail to connect there. That is expected: the authorization code is in the
+     address bar.
+   - **Scope** tick only *Read your Destiny 2 information (Vault, Inventory, and Vendors)*. The
+     others (move/equip, clans, notifications) are not used.
+2. Copy the client id, client secret, and API key into a `.env` next to `package.json`:
+   `BUNGIE_CLIENT_ID=`, `BUNGIE_CLIENT_SECRET=`, `BUNGIE_API_KEY=`. `.env` is git-ignored.
+3. `node src/login.mjs` prints an authorize URL. Open it, approve, and the browser lands on
+   `https://localhost:8721/callback?code=...&state=...`. Copy that whole URL and run
+   `node src/login.mjs --code "<pasted URL>"`. A bare code works too. This writes `token.json`.
 4. `node src/pull-inventory.mjs` resolves your linked membership and writes `inventory.json`.
    Set `BUNGIE_PLATFORM` if you are not on Steam (1 Xbox, 2 PSN, 3 Steam, 6 Epic).
 5. `node src/cli.mjs advise <link> --goal "..."`.
+
+The authorize request sends no `redirect_uri`, matching DIM (`src/app/login/Login.tsx`), so Bungie
+uses whatever is registered on the app. The token exchange omits it for the same reason.
 
 Throwaway shortcut: DIM's own login lives in browser `localStorage` under the key `authorization`
 (`{accessToken: {value, expires, inception}, refreshToken: {...}, bungieMembershipId}`). Dump that
@@ -80,6 +92,7 @@ owned alternatives per bucket, and your goal, with a rule not to invent anything
 | `src/describe.mjs` | loadout + defs -> readable build (items, perks, mods) |
 | `src/bungie.mjs` | OAuth token exchange/refresh, linked profiles, profile read, inventory normalization |
 | `src/login.mjs` | one-time OAuth code -> `token.json` |
+| `src/env.mjs` | load `.env` without a dependency |
 | `src/pull-inventory.mjs` | `token.json` -> `inventory.json` |
 | `src/prompt.mjs` | choose owned candidates per bucket, build the chat messages |
 | `src/llm.mjs` | OpenRouter or Ollama chat call |

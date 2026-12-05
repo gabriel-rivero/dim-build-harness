@@ -1,59 +1,54 @@
-// One-time Bungie login. Either catch the code on a local port, or exchange a code you paste.
-// Needs BUNGIE_CLIENT_ID and BUNGIE_CLIENT_SECRET in the environment.
-// Usage: node src/login.mjs            (local callback on 127.0.0.1:8721)
-//        node src/login.mjs --code XYZ (redirect URL is not reachable from this machine)
+// One-time Bungie login: print the authorize URL, take the redirect you land on, write token.json.
+// Bungie only accepts an https redirect URL, so the registered callback is usually unreachable from
+// this machine. The browser still ends up on `...?code=...`; paste that whole URL here.
+//
+// Usage: node src/login.mjs                        print the authorize URL
+//        node src/login.mjs --code <code|url>      exchange it and save token.json
 
-import { createServer } from "node:http";
 import { writeFile } from "node:fs/promises";
 import { authorizeUrl, exchangeCode } from "./bungie.mjs";
+import { loadEnv } from "./env.mjs";
 
-const PORT = 8721;
-const REDIRECT = `http://127.0.0.1:${PORT}/callback`;
+loadEnv();
 
 async function main() {
   const clientId = required("BUNGIE_CLIENT_ID");
   const clientSecret = required("BUNGIE_CLIENT_SECRET");
 
-  const codeIndex = process.argv.indexOf("--code");
-  if (codeIndex >= 0) {
-    const code = process.argv[codeIndex + 1];
-    const tokens = await exchangeCode({ code, clientId, clientSecret });
-    await writeFile("token.json", JSON.stringify(tokens, null, 2));
-    console.log(`Saved token.json for membership ${tokens.membership_id}`);
+  const code = arg("code") ?? arg("url");
+  if (!code) {
+    const state = crypto.randomUUID();
+    console.log("Open this URL, approve, then copy the address bar of the page it lands on:\n");
+    console.log(authorizeUrl({ clientId, state }));
+    console.log(`\nThen run: node src/login.mjs --code "<that url or just the code>"`);
     return;
   }
 
-  const state = crypto.randomUUID();
-  const server = createServer(async (req, res) => {
-    const url = new URL(req.url, REDIRECT);
-    if (url.pathname !== "/callback") return;
-    const code = url.searchParams.get("code");
-    if (!code || url.searchParams.get("state") !== state) {
-      res.writeHead(400).end("Missing code or state mismatch");
-      return;
-    }
-    try {
-      const tokens = await exchangeCode({ code, clientId, clientSecret });
-      await writeFile("token.json", JSON.stringify(tokens, null, 2));
-      res.writeHead(200, { "Content-Type": "text/plain" }).end("Logged in. Close this tab.");
-      console.log(`Saved token.json for membership ${tokens.membership_id}`);
-    } catch (err) {
-      res.writeHead(500).end(err.message);
-      console.error(err.message);
-    } finally {
-      server.close();
-    }
-  });
+  const tokens = await exchangeCode({ code: extractCode(code), clientId, clientSecret });
+  await writeFile("token.json", JSON.stringify(tokens, null, 2));
+  console.log(`Saved token.json for Bungie membership ${tokens.membership_id}`);
+  console.log("Next: node src/pull-inventory.mjs");
+}
 
-  server.listen(PORT, "127.0.0.1", () => {
-    console.log(`Open this URL and approve:\n\n${authorizeUrl({ clientId, state, redirectUri: REDIRECT })}\n`);
-    console.log(`Waiting on ${REDIRECT} ... if the redirect is not reachable, rerun with --code <code>.`);
-  });
+/** Accept either a bare code or the full redirect URL the browser landed on. */
+function extractCode(input) {
+  if (/^https?:\/\//i.test(input)) {
+    const url = new URL(input);
+    const code = url.searchParams.get("code");
+    if (!code) throw new Error(`No ?code= in ${input}`);
+    return code;
+  }
+  return input.trim();
+}
+
+function arg(name) {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 ? process.argv[i + 1] : undefined;
 }
 
 function required(name) {
   const value = process.env[name];
-  if (!value) throw new Error(`Set ${name} (from bungie.net/Application)`);
+  if (!value) throw new Error(`Set ${name} in .env (from bungie.net/en/Application)`);
   return value;
 }
 

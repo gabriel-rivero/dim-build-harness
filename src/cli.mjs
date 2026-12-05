@@ -6,6 +6,9 @@ import { parseShareInput, fetchSharedLoadout, loadoutDeepLink, summarizeLoadout 
 import { describeLoadout, renderBuild } from "./describe.mjs";
 import { buildPrompt } from "./prompt.mjs";
 import { askModel } from "./llm.mjs";
+import { loadEnv } from "./env.mjs";
+
+loadEnv();
 
 async function load(input) {
   const parsed = parseShareInput(input);

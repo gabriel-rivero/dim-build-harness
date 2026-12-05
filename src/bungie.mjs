@@ -7,13 +7,14 @@ import { resolveHashes } from "./manifest.mjs";
 const TOKEN_URL = "https://www.bungie.net/platform/app/oauth/token/";
 const AUTHORIZE_URL = "https://www.bungie.net/en/OAuth/Authorize";
 const API = "https://www.bungie.net/Platform";
-const PLATFORM = 3; // Steam. Change if your account lives elsewhere.
 const COMPONENTS = [100, 102, 200, 201, 205];
 
-/** URL to open in a browser to get an authorization code. */
-export function authorizeUrl({ clientId, state, redirectUri }) {
+/**
+ * URL to open in a browser to get an authorization code. Bungie redirects to the URL
+ * registered on the app, so no redirect_uri is sent (the token exchange omits it too).
+ */
+export function authorizeUrl({ clientId, state }) {
   const params = new URLSearchParams({ client_id: clientId, response_type: "code", state });
-  if (redirectUri) params.set("redirect_uri", redirectUri);
   return `${AUTHORIZE_URL}?${params}`;
 }
 
@@ -87,9 +88,8 @@ export async function getProfile({ accessToken, membershipType, destinyMembershi
 }
 
 /** Flat owned-item list with names, grouped later by bucket. */
-export async function normalizeInventory(profile, { membershipId }) {
+export async function normalizeInventory(profile, { membershipId, membershipType }) {
   const characters = profile.characters?.data ?? {};
-  const classOf = (characterId) => characters[characterId]?.classType ?? 3;
   const rows = [];
 
   const push = (items, where, classType) => {
@@ -123,5 +123,5 @@ export async function normalizeInventory(profile, { membershipId }) {
     };
   });
 
-  return { membershipId, platform: PLATFORM, characterCount: Object.keys(characters).length, items };
+  return { membershipId, membershipType, characterCount: Object.keys(characters).length, items };
 }
