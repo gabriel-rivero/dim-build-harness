@@ -109,3 +109,7 @@ bucket and hash before applying anything. That is why the model here recommends 
 - Request components 304 (item stats) and 305 (sockets) in `getProfile` so owned weapons carry
   perks and armor carries stat tiers; then `statConstraints` in the prompt mean something.
 - Or drop the LLM entirely for the "what's wrong" pass and surface `loadout-analyzer` findings.
+
+## License
+
+MIT, see LICENSE.
