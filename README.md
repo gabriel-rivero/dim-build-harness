@@ -42,8 +42,9 @@ So `advise` needs your own Bungie app:
    - **Redirect URL** `https://localhost:8721/callback`. Bungie only accepts HTTPS redirects, so
      the browser will fail to connect there. That is expected: the authorization code is in the
      address bar.
-   - **Scope** tick only *Read your Destiny 2 information (Vault, Inventory, and Vendors)*. The
-     others (move/equip, clans, notifications) are not used.
+   - **Scope** tick *Read your Destiny 2 information (Vault, Inventory, and Vendors)*. This is the
+     only scope the harness needs. *Move and equip Destiny items* is optional and only matters if you
+     add the `--apply` step described in "Applying changes".
 2. Copy the client id, client secret, and API key into a `.env` next to `package.json`:
    `BUNGIE_CLIENT_ID=`, `BUNGIE_CLIENT_SECRET=`, `BUNGIE_API_KEY=`. `.env` is git-ignored.
 3. `node src/login.mjs` prints an authorize URL. Open it, approve, and the browser lands on
@@ -121,6 +122,29 @@ passes then decide what survives:
   replace is never presented as solved.
 
 That is the design: the model proposes, the app rules on what is real and legal.
+
+## Applying changes (writes)
+
+Probed against the live account on 2026-12-05 with the saved token. Every call re-equipped or
+re-inserted what was already there, so nothing changed; only the API's answer was read.
+
+| write | endpoint | result |
+| --- | --- | --- |
+| equip a weapon | `EquipItem` | `ErrorCode 1 Success` |
+| equip the subclass | `EquipItem` | `ErrorCode 1 Success` |
+| armor mod | `InsertSocketPlugFree` | accepted, `1679 SocketAlreadyHasPlug` on the no-op |
+| weapon socket (perk or mod) | `InsertSocketPlugFree` | `1663 DestinyItemActionForbidden`, "only in-game" |
+| subclass ability, aspect, fragment | `InsertSocketPlugFree` | `1663`, "only in-game" |
+| any paid plug | `InsertSocketPlug` | `403 AccessNotPermittedByApplicationScope`: needs `AdvancedWriteActions` (2048) and a confirmation in the Destiny app |
+
+So the token can equip gear and the subclass, and change armor mods. Weapon perks and subclass picks
+cannot be changed by a third-party app at all; Bungie allows those only in game.
+
+To apply a build the harness would transfer each item to the character, equip it, insert the armor
+mods, and wait 0.5 s between item actions (`ThrottleSecondsBetweenActionPerUser`), with the character
+in orbit or a social space. `resolveAnswer` and `filterLegal` already return the item hashes; the
+mods still need a manifest lookup of plug hashes per slot. The repo does not write yet, by design:
+the output is a plan, and applying it is one click in DIM through the deep link.
 
 ## Tests
 
@@ -202,6 +226,8 @@ Runs on the real account (865 items, Steam, Warlock 2), all against the same 2 K
   perks and armor carries stat tiers; then `statConstraints` in the prompt mean something.
 - Emit the resolved swaps as modified loadout JSON plus the deep link, so applying them is one click
   in DIM. `resolveAnswer` already returns the hashes.
+- Or add `--apply`: transfer, equip and insert armor mods with `EquipItem` / `InsertSocketPlugFree`,
+  which the saved token is already allowed to do. Keep it explicit and print the plan first.
 - Or drop the LLM entirely for the "what's wrong" pass and surface `loadout-analyzer` findings.
 
 ## License
