@@ -3,7 +3,8 @@
 // BUNGIE_PLATFORM picks the Destiny membership when several are linked: 1 Xbox, 2 PSN, 3 Steam, 6 Epic.
 
 import { readFile, writeFile } from "node:fs/promises";
-import { getLinkedProfiles, getProfile, normalizeInventory, refreshTokens } from "./bungie.mjs";
+import { getLinkedProfiles, getProfile, normalizeInventory } from "./bungie.mjs";
+import { readTokens, freshAccessToken } from "./token.mjs";
 import { loadEnv } from "./env.mjs";
 
 loadEnv();
@@ -11,7 +12,7 @@ loadEnv();
 const PLATFORM = Number(process.env.BUNGIE_PLATFORM ?? 3);
 
 async function main() {
-  const tokens = JSON.parse(await readFile("token.json", "utf8"));
+  const tokens = await readTokens();
   const live = await freshAccessToken(tokens);
 
   const linked = await getLinkedProfiles({
@@ -34,18 +35,6 @@ async function main() {
   });
   await writeFile("inventory.json", JSON.stringify(inventory, null, 2));
   console.log(`${inventory.items.length} items written to inventory.json (${inventory.characterCount} characters)`);
-}
-
-async function freshAccessToken(tokens) {
-  const expired = Date.now() > tokens.inception + tokens.expires_in * 1000 - 60_000;
-  if (!expired) return tokens;
-  const refreshed = await refreshTokens({
-    refreshToken: tokens.refresh_token,
-    clientId: process.env.BUNGIE_CLIENT_ID,
-    clientSecret: process.env.BUNGIE_CLIENT_SECRET,
-  });
-  await writeFile("token.json", JSON.stringify(refreshed, null, 2));
-  return refreshed;
 }
 
 main().catch((err) => {

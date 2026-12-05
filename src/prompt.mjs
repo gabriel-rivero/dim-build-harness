@@ -1,7 +1,7 @@
 // Build the model prompt (a short menu of owned items per slot) and resolve its answer back to
 // item names the app can trust. The model never handles hashes: it names items, this module maps
 // names to hashes within the slot, so an invented item is caught instead of applied.
-// Exports: selectCandidates, buildPrompt, resolveAnswer, filterLegal.
+// Exports: selectCandidates, buildPrompt, resolveAnswer, filterLegal, buildNextPrompt, parsePlan.
 
 import { bucketNames } from "./manifest.mjs";
 
@@ -10,7 +10,7 @@ const EXOTICS_PER_SLOT = 2;
 
 // Slots where a swap changes what the build can do. Ghost, ship, vehicle, emblem and artifact are
 // left out: they either do nothing for combat or are cosmetic.
-const RELEVANT_BUCKETS = new Set([
+export const RELEVANT_BUCKETS = new Set([
   1498876634, // Kinetic Weapons
   2465295065, // Energy Weapons
   953998645, // Power Weapons
@@ -220,4 +220,50 @@ export function filterLegal(changes, build, owned) {
     : [];
 
   return { accepted, blocked, missing };
+}
+
+const NEXT_SYSTEM = `You plan catch-up steps for a returning Destiny 2 player. You get the target
+build, the goal, and the items they do not own, each with Bungie's own source text and, when there is
+one, a vendor that sells it right now.
+Reply with at most 5 steps, one per line:
+STEP: <action> - <why>
+Rules:
+- For how to obtain an item, use only the source text or the vendor given. Never invent a quest, a
+  location, an activity or a vendor, and never say an item is farmable somewhere that is not listed.
+- If an item has no source text, say to check Collections in game rather than guessing.
+- Prefer what is available now: a vendor sale or an owned currency first, then the source text.
+- Do not restate the inventory, add headings or use tables. If nothing is missing, reply exactly:
+nothing to do.`;
+
+/** Prompt for "what do I do next": the build, what is missing, and Bungie's own source text. */
+export function buildNextPrompt({ build, goal, missing, offers }) {
+  const lines = [`Goal: ${goal}`, "", `Target build (${build.class}): ${build.name}`, ""];
+  lines.push("Missing items:");
+
+  for (const item of missing) {
+    lines.push(`- ${item.name} (${item.type}, ${item.tier})`);
+    lines.push(`  Bungie says: ${item.source || "no source text"}`);
+    for (const offer of offers.filter((o) => o.itemHash === item.hash)) {
+      const costs = offer.costs.map((c) => `${c.quantity} ${c.name} (you own ${c.owned})`).join(" + ");
+      const state = offer.canPurchase ? "on sale" : "listed but you cannot buy it now";
+      lines.push(`  ${state} at ${offer.vendor}: ${costs}`);
+    }
+  }
+
+  lines.push("", "Reply with STEP lines only.");
+  return [{ role: "system", content: NEXT_SYSTEM }, { role: "user", content: lines.join("\n") }];
+}
+
+/** Steps from a model reply. Anything that is not a step line is returned separately. */
+export function parsePlan(answer) {
+  const steps = [];
+  const ignored = [];
+  for (const line of answer.split(/\r?\n/)) {
+    const text = line.trim();
+    if (!text) continue;
+    const match = /^(?:[-*]|\d+[.)])?\s*STEP\s*[:\-]\s*(.+)$/i.exec(text);
+    if (match) steps.push(match[1].trim());
+    else ignored.push(text);
+  }
+  return { steps, ignored };
 }

@@ -100,6 +100,7 @@ export async function normalizeInventory(profile, { membershipId, membershipType
         // Vault items report their container (General) here, not the item's slot, so the
         // real slot comes from the definition after the manifest pass.
         containerBucket: item.bucketHash,
+        quantity: item.quantity ?? 1,
         location: where,
         classType,
       });

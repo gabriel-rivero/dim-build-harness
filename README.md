@@ -6,6 +6,7 @@ you own would improve it. Plain Node, no dependencies.
 ```
 node src/cli.mjs describe "https://dim.gg/vdfcglq/1-A-A-Void-Nukes"
 node src/cli.mjs advise   "https://dim.gg/vdfcglq/1-A-A-Void-Nukes" --goal "GM add clear"
+node src/cli.mjs next     "https://dim.gg/vdfcglq/1-A-A-Void-Nukes" --want "Bad Juju"
 ```
 
 ## What works with no credentials (verified 2026-12-04)
@@ -102,10 +103,12 @@ Free models seen working through an existing OpenCode install, no OpenRouter key
 
 | ref | result |
 | --- | --- |
-| `opencode-go/iceman-contributor-free` | best of the free set: Contraverse Hold for the void grenade, legendary add-clear weapons, all 7 unowned slots replaced, exotic limit held |
-| `console-openrouter/nvidia/nemotron-3.5-lightning:free` | usable, 4 legal swaps, but dropped the void grenade exotic for a legendary |
-| `console-openrouter/google/gemma-4-31b-it:free` | returned 429 from the provider on the first try |
-| `opencode/*-free` (`deepseek-v4.1-flash-free`, `big-pickle`) | `Model not found` for the first, `429 Free usage limit reached` with a ~17 hour retry for the second |
+| `console-openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` | good on `next`: bought Bad Juju with the owned cipher, Iron Banner for Lethal Abundance, Deep Stone Crypt for Commemoration, and refused to invent a source for Nothing Manacles |
+| `opencode-go/iceman-contributor-free` | the best free model for `advise`, but it was retired from the catalog within a day |
+
+Free slugs rotate: `iceman` disappeared between runs, `opencode/*-free` answered
+`429 Free usage limit reached`, and the free OpenRouter models behind OpenCode's gateway answer `429`
+when the provider is busy. `opencode models | grep free` prints the current list.
 
 The model is given plain text, not JSON, and it never sees hashes. It replies with lines like
 `Energy Weapons: Wavesplitter -> Borealis (void, and the build runs void)`. Three deterministic
@@ -154,6 +157,29 @@ in orbit or a social space. `resolveAnswer` and `filterLegal` already return the
 mods still need a manifest lookup of plug hashes per slot. The repo does not write yet, by design:
 the output is a plan, and applying it is one click in DIM through the deep link.
 
+## What to do next
+
+`next` answers "what do I chase", which is the question a returning player actually has, without
+trusting the model to remember what was vaulted. Two deterministic layers come first:
+
+- **Bungie's own source text.** Every item has a collectible with a `sourceString`, e.g. Bad Juju is
+  `Source: Exotic Archive at the Tower`. That text comes from the manifest, not from the model.
+- **Live vendor sales.** The character's open vendors are checked, the exotic kiosk pages
+  (`Forsaken Exotics`, `Beyond Light Exotics`, …) and Xûr among them, and a matching sale is printed
+  with its cost and how many of that currency you own. Bad Juju: `1 Forsaken Cipher (you own 3)`.
+
+`--want "Bad Juju"` adds an item the build does not list, so a build idea can be checked before it
+is saved. The model then gets only those facts and writes up to five `STEP:` lines.
+
+Limits, all visible in the output rather than hidden:
+
+- Some exotics, mostly armor, have no collectible at all (`Nothing Manacles`), so Bungie has no
+  source text and the plan says to check Collections rather than guessing.
+- `Random Perks: This item cannot be reacquired from Collections` is Bungie's text for a world-drop
+  legendary. It means the exact roll cannot be re-pulled from Collections; it does not say where the
+  set drops, and the harness will not invent that.
+- Vendor stock rotates hourly and weekly, so a sale line is only true at the moment of the run.
+
 ## Tests
 
 `npm test` runs `node --test test/`, no dependencies. The cases cover input parsing and the two
@@ -190,7 +216,9 @@ subclass. Ghost, ship, vehicle, emblem and artifact are dropped, and the bucket 
 | `src/login.mjs` | one-time OAuth code -> `token.json` |
 | `src/env.mjs` | load `.env` without a dependency |
 | `src/pull-inventory.mjs` | `token.json` -> `inventory.json` |
-| `src/prompt.mjs` | pick owned candidates per slot, render the prompt, resolve the answer |
+| `src/prompt.mjs` | pick owned candidates per slot, render the prompt, resolve the answer, plan steps |
+| `src/sources.mjs` | missing items with Bungie's source text, and live exotic vendor sales |
+| `src/token.mjs` | `token.json` read and refresh, shared by the commands that call the API |
 | `src/llm.mjs` | model call: OpenAI-compatible endpoint, OpenCode, OpenRouter or Ollama |
 | `src/cli.mjs` | `describe` and `advise` commands |
 | `test/` | `node --test` cases for input parsing and the two answer rules |
